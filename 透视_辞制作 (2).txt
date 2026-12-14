@@ -1,0 +1,1060 @@
+--[[
+    辞制作 · ESP 控制面板（极简留白 · PC / 安卓通用加固版）
+    原脚本: Best ESP by.ExluZive
+    特性:
+      1. 卡密验证：cyt
+      2. 极简留白 UI，可开关 ESP / 队伍检测 / 名字显示
+      3. 可拖动，可收起成一个悬浮小圆，点击重新展开
+      4. 手机端加固：直接挂 PlayerGui、触屏拖动、小屏自适应、Highlight 失败回退 SelectionBox
+      5. 任何启动报错都会在屏幕中央显示具体原因
+]]
+
+if getgenv and getgenv()._CiESP and type(getgenv()._CiESP.Destroy) == "function" then
+    pcall(getgenv()._CiESP.Destroy)
+end
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+
+local LP = Players.LocalPlayer
+if not LP then
+    for _ = 1, 100 do
+        if Players.LocalPlayer then break end
+        pcall(function() wait(0.1) end)
+    end
+    LP = Players.LocalPlayer
+end
+
+local KEY = "cyt"
+local unlocked = false
+local destroyed = false
+local State = { Esp = true, TeamCheck = false, NameMode = "Name" }
+
+if getgenv then
+    getgenv().Toggle = true
+    getgenv().TC = false
+end
+
+--// 基础兼容 \\--
+local T = nil
+pcall(function() T = task end)
+
+local function spawnT(fn, ...)
+    if T and T.spawn then
+        T.spawn(fn, ...)
+    else
+        coroutine.wrap(fn)(...)
+    end
+end
+
+local function waitT(t)
+    if T and T.wait then
+        return T.wait(t)
+    elseif wait then
+        return wait(t)
+    end
+end
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function off(x, y)
+    return UDim2.new(0, x, 0, y)
+end
+
+local function fontEnum(name, fallback)
+    local ok, f = pcall(function()
+        return Enum.Font[name]
+    end)
+    if ok and f then return f end
+    return fallback
+end
+
+local FONT = Enum.Font.Gotham
+local FONT_M = fontEnum("GothamMedium", FONT)
+local FONT_B = fontEnum("GothamBold", FONT)
+
+-- 启动报错可视化：显示在 PlayerGui 里，安卓/PC 都能看到
+local function showError(msg)
+    pcall(function()
+        if not LP then return end
+        local pg = LP:FindFirstChild("PlayerGui")
+        if not pg then return end
+        local old = pg:FindFirstChild("CiZuoESP_Error")
+        if old then old:Destroy() end
+
+        local g = Instance.new("ScreenGui")
+        g.Name = "CiZuoESP_Error"
+        g.ResetOnSpawn = false
+        g.DisplayOrder = 5000
+
+        local f = Instance.new("Frame")
+        f.AnchorPoint = Vector2.new(0.5, 0.5)
+        f.Position = UDim2.new(0.5, 0, 0.5, 0)
+        f.Size = off(310, 150)
+        f.BackgroundColor3 = Color3.fromRGB(250, 250, 248)
+        f.BorderSizePixel = 0
+        f.Parent = g
+
+        local okc = pcall(function()
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 12)
+            c.Parent = f
+        end)
+
+        local t = Instance.new("TextLabel")
+        t.Position = off(14, 14)
+        t.Size = UDim2.new(1, -28, 1, -28)
+        t.BackgroundTransparency = 1
+        t.TextWrapped = true
+        t.TextSize = 12
+        t.Font = FONT_M
+        t.TextColor3 = Color3.fromRGB(190, 50, 40)
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = Enum.TextYAlignment.Top
+        t.Text = "[辞制作] 脚本报错:\n" .. tostring(msg)
+        t.Parent = f
+
+        g.Parent = pg
+    end)
+end
+
+--// 主流程 \\--
+local okAll, errAll = pcall(function()
+
+local C = {
+    paper  = Color3.fromRGB(250, 250, 248),
+    card   = Color3.fromRGB(242, 242, 239),
+    line   = Color3.fromRGB(226, 226, 222),
+    text   = Color3.fromRGB(24, 24, 22),
+    muted  = Color3.fromRGB(150, 150, 145),
+    ink    = Color3.fromRGB(24, 24, 22),
+    danger = Color3.fromRGB(200, 70, 60),
+}
+
+local conns = {}
+
+local function addConn(c)
+    if c then table.insert(conns, c) end
+    return c
+end
+
+local function addCorner(parent, px)
+    local ok, c = pcall(function()
+        local x = Instance.new("UICorner")
+        x.CornerRadius = UDim.new(0, px)
+        x.Parent = parent
+        return x
+    end)
+    if ok then return c end
+end
+
+local function addStroke(parent, color, thickness, transparency)
+    local ok, s = pcall(function()
+        local x = Instance.new("UIStroke")
+        x.Color = color
+        x.Thickness = thickness or 1
+        x.Transparency = transparency or 0
+        x.Parent = parent
+        return x
+    end)
+    if ok then return s end
+end
+
+local function addUIScale(parent, v)
+    local ok, s = pcall(function()
+        local x = Instance.new("UIScale")
+        x.Scale = v
+        x.Parent = parent
+        return x
+    end)
+    if ok then return s end
+end
+
+local function playTween(inst, info, props)
+    local ok, t = pcall(function()
+        return TweenService:Create(inst, info, props)
+    end)
+    if ok and t then
+        t:Play()
+        return t
+    end
+    for k, v in pairs(props) do
+        pcall(function() inst[k] = v end)
+    end
+end
+
+local function label(parent, text, pos, size, textSize, color, font, align)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.Position = pos
+    l.Size = size
+    l.Font = font or FONT_M
+    l.TextSize = textSize
+    l.TextColor3 = color or C.text
+    l.Text = text
+    if align then l.TextXAlignment = align end
+    l.TextYAlignment = Enum.TextYAlignment.Center
+    l.Parent = parent
+    return l
+end
+
+local function viewport()
+    local cam = workspace.CurrentCamera
+    if cam and cam.ViewportSize then
+        return cam.ViewportSize
+    end
+    return Vector2.new(1000, 600)
+end
+
+local function uiFit()
+    local vp = viewport()
+    return clamp(math.min(vp.X / 820, vp.Y / 520), 0.62, 1)
+end
+
+local function clampPos(pos, w, h)
+    local vp = viewport()
+    local x = clamp(pos.X.Offset, 0, math.max(0, vp.X - w))
+    local y = clamp(pos.Y.Offset, 0, math.max(0, vp.Y - h))
+    return UDim2.new(0, x, 0, y)
+end
+
+local function centerPos(w, h)
+    local vp = viewport()
+    return clampPos(UDim2.new(0, (vp.X - w) / 2, 0, (vp.Y - h) / 2), w, h)
+end
+
+local function notify(text)
+    spawnT(function()
+        for _ = 1, 30 do
+            if destroyed then break end
+            local ok = pcall(function()
+                game:GetService("StarterGui"):SetCore("SendNotification", {
+                    Title = "辞制作",
+                    Text = text,
+                    Duration = 4,
+                })
+            end)
+            if ok then break end
+            waitT(0.25)
+        end
+    end)
+end
+
+-- 只挂 PlayerGui：所有平台都可见，避免 gethui/CoreGui 在部分安卓注入器里不显示
+local pg = LP:FindFirstChild("PlayerGui")
+if not pg then
+    local okPg, res = pcall(function()
+        return LP:WaitForChild("PlayerGui", 10)
+    end)
+    if okPg then pg = res end
+end
+if not pg then
+    error("找不到 PlayerGui，请进入游戏后再注入")
+end
+
+local screen = Instance.new("ScreenGui")
+screen.Name = "CiZuoESP_UI"
+screen.ResetOnSpawn = false
+screen.IgnoreGuiInset = true
+screen.DisplayOrder = 2000
+screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screen.Parent = pg
+
+local function keepGuiAlive()
+    if destroyed or not screen then return end
+    if screen.Parent == nil then
+        pcall(function() screen.Parent = pg end)
+    end
+end
+if LP.CharacterAdded then
+    pcall(function()
+        addConn(LP.CharacterAdded:Connect(function()
+            waitT(0.1)
+            keepGuiAlive()
+        end))
+    end)
+end
+
+--// 拖动 \\--
+local function attachDrag(target, getPos, setPos)
+    local dragging, dragStart, startPos
+    addConn(target.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = getPos()
+            local c2
+            c2 = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    if c2 then c2:Disconnect() end
+                end
+            end)
+        end
+    end))
+    addConn(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            setPos(UDim2.new(0, startPos.X.Offset + delta.X, 0, startPos.Y.Offset + delta.Y))
+        end
+    end))
+end
+
+--// 极简开关 \\--
+local function createSwitch(parent, initial, changed)
+    local on = initial and true or false
+
+    local track = Instance.new("TextButton")
+    track.AnchorPoint = Vector2.new(1, 0.5)
+    track.Position = UDim2.new(1, 0, 0.5, 0)
+    track.Size = off(40, 22)
+    track.BackgroundColor3 = on and C.ink or C.card
+    track.AutoButtonColor = false
+    track.Text = ""
+    track.BorderSizePixel = 0
+    track.Parent = parent
+    addCorner(track, 999)
+    local trackStroke = addStroke(track, C.line, 1, on and 1 or 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = off(16, 16)
+    knob.AnchorPoint = Vector2.new(0, 0.5)
+    knob.Position = on and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.Parent = track
+    addCorner(knob, 999)
+
+    local info = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+    local function set(value, silent)
+        on = value and true or false
+        playTween(track, info, {BackgroundColor3 = on and C.ink or C.card})
+        playTween(knob, info, {Position = on and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)})
+        if trackStroke then trackStroke.Transparency = on and 1 or 0 end
+        if not silent then changed(on) end
+    end
+
+    addConn(track.MouseButton1Click:Connect(function()
+        set(not on)
+    end))
+
+    return set
+end
+
+--// 极简分段选择 \\--
+local function createSegmented(parent, options, initial, changed)
+    local holder = Instance.new("Frame")
+    holder.AnchorPoint = Vector2.new(1, 0.5)
+    holder.Position = UDim2.new(1, 0, 0.5, 0)
+    holder.Size = off(100, 30)
+    holder.BackgroundTransparency = 1
+    holder.Parent = parent
+
+    local lay = Instance.new("UIListLayout")
+    lay.FillDirection = Enum.FillDirection.Horizontal
+    lay.HorizontalAlignment = Enum.HorizontalAlignment.Right
+    lay.VerticalAlignment = Enum.VerticalAlignment.Center
+    lay.Padding = UDim.new(0, 2)
+    lay.Parent = holder
+
+    local buttons = {}
+
+    local function select(key, silent)
+        for k, data in pairs(buttons) do
+            local active = (k == key)
+            data.btn.TextColor3 = active and C.text or C.muted
+            data.btn.Font = active and FONT_B or FONT_M
+            data.underline.Visible = active
+        end
+        if not silent then changed(key) end
+    end
+
+    for _, opt in ipairs(options) do
+        local btn = Instance.new("TextButton")
+        btn.Size = off(48, 30)
+        btn.BackgroundTransparency = 1
+        btn.Text = opt.label
+        btn.TextSize = 11
+        btn.Font = FONT_M
+        btn.TextColor3 = C.muted
+        btn.AutoButtonColor = false
+        btn.Parent = holder
+
+        local ul = Instance.new("Frame")
+        ul.AnchorPoint = Vector2.new(0.5, 1)
+        ul.Position = UDim2.new(0.5, 0, 1, 0)
+        ul.Size = off(14, 2)
+        ul.BackgroundColor3 = C.text
+        ul.BorderSizePixel = 0
+        ul.Parent = btn
+        addCorner(ul, 999)
+
+        buttons[opt.key] = { btn = btn, underline = ul }
+        addConn(btn.MouseButton1Click:Connect(function()
+            select(opt.key)
+        end))
+    end
+
+    select(initial, true)
+    return select
+end
+
+local function makeRow(parent, titleText, descText, reserveRight)
+    local row = Instance.new("Frame")
+    row.BackgroundTransparency = 1
+    row.Size = UDim2.new(1, 0, 0, 54)
+    row.Parent = parent
+
+    label(
+        row,
+        titleText,
+        off(0, 8),
+        UDim2.new(1, -((reserveRight or 0) + 8), 0, 18),
+        13,
+        C.text,
+        FONT_B
+    )
+
+    if descText then
+        label(
+            row,
+            descText,
+            off(0, 28),
+            UDim2.new(1, -((reserveRight or 0) + 8), 0, 15),
+            10,
+            C.muted,
+            FONT_M
+        )
+    end
+
+    local hair = Instance.new("Frame")
+    hair.AnchorPoint = Vector2.new(0, 1)
+    hair.Position = UDim2.new(0, 0, 1, 0)
+    hair.Size = UDim2.new(1, 0, 0, 1)
+    hair.BackgroundColor3 = C.line
+    hair.BorderSizePixel = 0
+    hair.Parent = row
+
+    return row
+end
+
+--// 主面板 \\--
+local PANEL_W, PANEL_H = 300, 320
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = off(PANEL_W, PANEL_H)
+panel.BackgroundColor3 = C.paper
+panel.BorderSizePixel = 0
+panel.ClipsDescendants = true
+panel.Visible = false
+panel.Parent = screen
+addCorner(panel, 16)
+addStroke(panel, C.line, 1, 0)
+local panelScale = addUIScale(panel, uiFit())
+panel.Position = centerPos(PANEL_W * uiFit(), PANEL_H * uiFit())
+
+local hoverInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+-- 头部
+local dragArea = Instance.new("Frame")
+dragArea.Name = "DragArea"
+dragArea.Size = UDim2.new(1, -52, 0, 100)
+dragArea.BackgroundTransparency = 1
+dragArea.Active = true
+dragArea.Parent = panel
+
+label(dragArea, "辞 制 作", off(24, 20), off(160, 16), 11, C.text, FONT_B)
+label(dragArea, "ESP 控制", off(24, 46), off(240, 28), 20, C.text, FONT_B)
+label(dragArea, "开关与显示设置", off(24, 76), off(240, 15), 11, C.muted, FONT_M)
+
+local minBtn = Instance.new("TextButton")
+minBtn.AnchorPoint = Vector2.new(1, 0)
+minBtn.Position = UDim2.new(1, -16, 0, 14)
+minBtn.Size = off(28, 28)
+minBtn.BackgroundTransparency = 1
+minBtn.Text = "–"
+minBtn.TextSize = 16
+minBtn.Font = FONT_B
+minBtn.TextColor3 = C.muted
+minBtn.AutoButtonColor = false
+minBtn.Parent = panel
+addConn(minBtn.MouseEnter:Connect(function()
+    playTween(minBtn, hoverInfo, {TextColor3 = C.text})
+end))
+addConn(minBtn.MouseLeave:Connect(function()
+    playTween(minBtn, hoverInfo, {TextColor3 = C.muted})
+end))
+
+-- 内容区
+local content = Instance.new("Frame")
+content.Position = off(0, 104)
+content.Size = UDim2.new(1, 0, 1, -104)
+content.BackgroundTransparency = 1
+content.Parent = panel
+
+local contentPad = Instance.new("UIPadding")
+contentPad.PaddingLeft = UDim.new(0, 24)
+contentPad.PaddingRight = UDim.new(0, 24)
+contentPad.PaddingTop = UDim.new(0, 0)
+contentPad.PaddingBottom = UDim.new(0, 20)
+contentPad.Parent = content
+
+local contentLayout = Instance.new("UIListLayout")
+contentLayout.FillDirection = Enum.FillDirection.Vertical
+contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+contentLayout.Padding = UDim.new(0, 0)
+contentLayout.Parent = content
+
+local updateStatus
+
+local rowEsp = makeRow(content, "ESP 透视", "高亮轮廓与距离标签", 50)
+rowEsp.LayoutOrder = 1
+createSwitch(rowEsp, State.Esp, function(v)
+    State.Esp = v
+    if getgenv then getgenv().Toggle = v end
+    if updateStatus then updateStatus(0) end
+end)
+
+local rowTeam = makeRow(content, "队伍检测", "跳过同队玩家", 50)
+rowTeam.LayoutOrder = 2
+createSwitch(rowTeam, State.TeamCheck, function(v)
+    State.TeamCheck = v
+    if getgenv then getgenv().TC = v end
+end)
+
+local rowName = makeRow(content, "名字显示", "标签上显示的称呼", 108)
+rowName.LayoutOrder = 3
+createSegmented(rowName, {
+    { key = "Name", label = "用户名" },
+    { key = "DisplayName", label = "显示名" },
+}, State.NameMode, function(key)
+    State.NameMode = key
+end)
+
+local statusRow = Instance.new("Frame")
+statusRow.Size = UDim2.new(1, 0, 0, 34)
+statusRow.BackgroundTransparency = 1
+statusRow.LayoutOrder = 4
+statusRow.Parent = content
+
+local statusDot = Instance.new("Frame")
+statusDot.Size = off(5, 5)
+statusDot.Position = off(1, 10)
+statusDot.BackgroundColor3 = C.ink
+statusDot.BorderSizePixel = 0
+statusDot.Parent = statusRow
+addCorner(statusDot, 999)
+
+local statusText = label(statusRow, "运行中", off(14, 4), off(140, 18), 10, C.muted, FONT_M)
+
+local countLabel = label(statusRow, "0 人", UDim2.new(1, -80, 0, 4), off(80, 18), 10, C.text, FONT_B, Enum.TextXAlignment.Right)
+
+--// 悬浮球 \\--
+local ICON_SIZE = 44
+local iconRoot = Instance.new("Frame")
+iconRoot.Name = "FloatingIcon"
+iconRoot.Size = off(ICON_SIZE, ICON_SIZE)
+iconRoot.BackgroundTransparency = 1
+iconRoot.Visible = false
+iconRoot.Parent = screen
+iconRoot.Position = centerPos(ICON_SIZE, ICON_SIZE)
+local iconScale = addUIScale(iconRoot, 0)
+
+local iconCircle = Instance.new("Frame")
+iconCircle.Size = UDim2.new(1, 0, 1, 0)
+iconCircle.BackgroundColor3 = C.paper
+iconCircle.BorderSizePixel = 0
+iconCircle.Parent = iconRoot
+addCorner(iconCircle, 999)
+local iconStroke = addStroke(iconCircle, C.line, 1, 0)
+label(iconCircle, "辞", off(0, 0), UDim2.new(1, 0, 1, 0), 16, C.text, FONT_B, Enum.TextXAlignment.Center)
+
+local iconButton = Instance.new("TextButton")
+iconButton.Size = UDim2.new(1, 0, 1, 0)
+iconButton.BackgroundTransparency = 1
+iconButton.Text = ""
+iconButton.AutoButtonColor = false
+iconButton.Parent = iconRoot
+addConn(iconCircle.MouseEnter:Connect(function()
+    if iconStroke then playTween(iconStroke, hoverInfo, {Color = C.muted}) end
+end))
+addConn(iconCircle.MouseLeave:Connect(function()
+    if iconStroke then playTween(iconStroke, hoverInfo, {Color = C.line}) end
+end))
+
+attachDrag(dragArea, function()
+    return panel.Position
+end, function(p)
+    local f = uiFit()
+    panel.Position = clampPos(p, PANEL_W * f, PANEL_H * f)
+end)
+
+attachDrag(iconRoot, function()
+    return iconRoot.Position
+end, function(p)
+    iconRoot.Position = clampPos(p, ICON_SIZE, ICON_SIZE)
+end)
+
+local collapsed = false
+local animating = false
+
+local function collapsePanel()
+    if collapsed or animating then return end
+    animating = true
+    collapsed = true
+
+    local t = playTween(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Size = off(PANEL_W, 0),
+    })
+    if t then
+        t.Completed:Wait()
+    else
+        waitT(0.16)
+    end
+
+    panel.Visible = false
+    iconRoot.Position = clampPos(panel.Position, ICON_SIZE, ICON_SIZE)
+    iconRoot.Visible = true
+    if iconScale then
+        iconScale.Scale = 0
+        playTween(iconScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1})
+    end
+    animating = false
+end
+
+local function expandPanel()
+    if not collapsed or animating then return end
+    animating = true
+
+    iconRoot.Visible = false
+    local f = uiFit()
+    panel.Position = clampPos(iconRoot.Position, PANEL_W * f, PANEL_H * f)
+    panel.Size = off(PANEL_W, 0)
+    if panelScale then panelScale.Scale = f end
+    panel.Visible = true
+
+    local t = playTween(panel, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = off(PANEL_W, PANEL_H),
+    })
+    if t then
+        t.Completed:Wait()
+    else
+        waitT(0.2)
+    end
+
+    collapsed = false
+    animating = false
+end
+
+addConn(minBtn.MouseButton1Click:Connect(collapsePanel))
+addConn(iconButton.MouseButton1Click:Connect(expandPanel))
+
+--// 卡密界面 \\--
+local keyFrame = Instance.new("Frame")
+keyFrame.Name = "KeyGate"
+keyFrame.AnchorPoint = Vector2.new(0.5, 0.5)
+keyFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+keyFrame.Size = off(300, 248)
+keyFrame.BackgroundColor3 = C.paper
+keyFrame.BorderSizePixel = 0
+keyFrame.ClipsDescendants = true
+keyFrame.Parent = screen
+addCorner(keyFrame, 16)
+addStroke(keyFrame, C.line, 1, 0)
+local keyScale = addUIScale(keyFrame, uiFit())
+
+label(keyFrame, "辞 制 作", off(24, 22), off(160, 16), 11, C.text, FONT_B)
+label(keyFrame, "K E Y", UDim2.new(1, -80, 0, 22), off(56, 16), 9, C.muted, FONT_M, Enum.TextXAlignment.Right)
+label(keyFrame, "卡密验证", off(24, 50), off(240, 28), 20, C.text, FONT_B)
+label(keyFrame, "请输入卡密后继续", off(24, 80), off(240, 15), 11, C.muted, FONT_M)
+
+local keyBox = Instance.new("TextBox")
+keyBox.Position = off(24, 112)
+keyBox.Size = off(252, 44)
+keyBox.BackgroundColor3 = C.card
+keyBox.BorderSizePixel = 0
+keyBox.ClearTextOnFocus = false
+keyBox.TextEditable = true
+keyBox.Text = ""
+keyBox.Font = FONT_M
+keyBox.TextSize = 14
+keyBox.TextColor3 = C.text
+keyBox.TextXAlignment = Enum.TextXAlignment.Center
+keyBox.Parent = keyFrame
+addCorner(keyBox, 10)
+local keyBoxStroke = addStroke(keyBox, C.line, 1, 0)
+pcall(function()
+    keyBox.PlaceholderText = "卡密"
+    keyBox.PlaceholderColor3 = C.muted
+end)
+
+local keyError = label(keyFrame, "", off(24, 162), off(252, 16), 10, C.danger, FONT_M)
+
+local unlockBtn = Instance.new("TextButton")
+unlockBtn.Position = off(24, 184)
+unlockBtn.Size = off(252, 40)
+unlockBtn.BackgroundColor3 = C.ink
+unlockBtn.BorderSizePixel = 0
+unlockBtn.Text = "解 锁"
+unlockBtn.TextColor3 = Color3.new(1, 1, 1)
+unlockBtn.Font = FONT_B
+unlockBtn.TextSize = 13
+unlockBtn.AutoButtonColor = false
+unlockBtn.Parent = keyFrame
+addCorner(unlockBtn, 10)
+
+addConn(unlockBtn.MouseEnter:Connect(function()
+    playTween(unlockBtn, hoverInfo, {BackgroundColor3 = Color3.fromRGB(45, 45, 42)})
+end))
+addConn(unlockBtn.MouseLeave:Connect(function()
+    playTween(unlockBtn, hoverInfo, {BackgroundColor3 = C.ink})
+end))
+
+addConn(keyBox.Focused:Connect(function()
+    if keyBoxStroke then playTween(keyBoxStroke, hoverInfo, {Color = C.text}) end
+end))
+
+local shaking = false
+local function shakeKey()
+    if shaking then return end
+    shaking = true
+    spawnT(function()
+        for _, dx in ipairs({-9, 8, -6, 5, -3, 0}) do
+            if destroyed or not keyFrame.Parent then break end
+            keyFrame.Position = UDim2.new(0.5, dx, 0.5, 0)
+            waitT(0.04)
+        end
+        if keyFrame.Parent then
+            keyFrame.Position = UDim2.new(0.5, 0, 0.5, 0)
+        end
+        shaking = false
+    end)
+end
+
+local checkingKey = false
+local tryUnlock
+
+tryUnlock = function()
+    if unlocked or checkingKey then return end
+    local input = string.gsub(tostring(keyBox.Text or ""), "%s+", "")
+    if input == KEY then
+        unlocked = true
+        checkingKey = true
+        keyError.Text = ""
+        keyBox.TextEditable = false
+        unlockBtn.Text = "验证成功"
+
+        spawnT(function()
+            local fit = uiFit()
+            local t = nil
+            if keyScale then
+                keyScale.Scale = fit
+                t = playTween(keyScale, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {Scale = fit * 0.94})
+            end
+
+            local function finish()
+                if destroyed then return end
+                pcall(function()
+                    keyFrame.Visible = false
+                    keyFrame:Destroy()
+                end)
+
+                panel.Position = centerPos(PANEL_W * fit, PANEL_H * fit)
+                panel.Size = off(PANEL_W, PANEL_H)
+                if panelScale then
+                    panelScale.Scale = fit * 0.96
+                    playTween(panelScale, TweenInfo.new(0.26, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = fit})
+                end
+                panel.Visible = true
+
+                notify("辞制作 · 卡密验证成功")
+                checkingKey = false
+            end
+
+            if t then
+                t.Completed:Connect(finish)
+            else
+                waitT(0.16)
+                finish()
+            end
+        end)
+    else
+        keyError.Text = "卡密错误，请重新输入"
+        keyBox.Text = ""
+        shakeKey()
+    end
+end
+
+addConn(keyBox.FocusLost:Connect(function(enterPressed)
+    if keyBoxStroke then playTween(keyBoxStroke, hoverInfo, {Color = C.line}) end
+    if enterPressed then
+        tryUnlock()
+    end
+end))
+
+addConn(keyBox:GetPropertyChangedSignal("Text"):Connect(function()
+    if keyError.Text ~= "" then
+        keyError.Text = ""
+    end
+end))
+
+addConn(unlockBtn.MouseButton1Click:Connect(tryUnlock))
+
+--// ESP 逻辑 \\--
+local HIGHLIGHT_NAME = "CiESP_Highlight"
+local BILLBOARD_NAME = "CiESP_Billboard"
+local trackedChars = {}
+
+local function sweepLegacy()
+    for _, plr in ipairs(Players:GetPlayers()) do
+        local char = plr.Character
+        if char then
+            for _, obj in ipairs(char:GetChildren()) do
+                if obj.Name == "Totally NOT Esp" or obj.Name == "Icon" then
+                    pcall(function() obj:Destroy() end)
+                end
+            end
+        end
+    end
+end
+
+local function removeESPFor(char)
+    local entry = trackedChars[char]
+    if entry then
+        if entry.hl then pcall(function() entry.hl:Destroy() end) end
+        if entry.bb then pcall(function() entry.bb:Destroy() end) end
+        trackedChars[char] = nil
+    end
+    if char and char.Parent then
+        pcall(function()
+            for _, obj in ipairs(char:GetChildren()) do
+                if obj.Name == HIGHLIGHT_NAME or obj.Name == BILLBOARD_NAME then
+                    obj:Destroy()
+                end
+            end
+        end)
+    end
+end
+
+local function createESP(player, char)
+    local teamColor = player.TeamColor.Color
+    local hl
+
+    -- 优先 Highlight；安卓/旧客户端不支持时回退 SelectionBox
+    local okHl = pcall(function()
+        local h = Instance.new("Highlight")
+        h.Name = HIGHLIGHT_NAME
+        h.Adornee = char
+        h.Archivable = true
+        h.Enabled = true
+        h.DepthMode = Enum.HighlightDepthMode.AlwaysOnTop
+        h.FillColor = teamColor
+        h.FillTransparency = 0.55
+        h.OutlineColor = Color3.fromRGB(255, 255, 255)
+        h.OutlineTransparency = 0
+        h.Parent = char
+        hl = h
+    end)
+
+    if not okHl or not hl then
+        pcall(function()
+            local s = Instance.new("SelectionBox")
+            s.Name = HIGHLIGHT_NAME
+            s.Adornee = char
+            s.Archivable = true
+            s.LineThickness = 0.08
+            s.Color3 = teamColor
+            s.Transparency = 0
+            s.SurfaceTransparency = 1
+            s.Parent = char
+            hl = s
+        end)
+    end
+
+    local bb
+    local text
+
+    local okBb = pcall(function()
+        local b = Instance.new("BillboardGui")
+        b.Name = BILLBOARD_NAME
+        b.Adornee = char
+        b.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+        b.AlwaysOnTop = true
+        pcall(function() b.ExtentsOffsetWorldSpace = Vector3.new(0, 2.3, 0) end)
+        b.LightInfluence = 0
+        b.Size = off(220, 32)
+        b.Parent = char
+        bb = b
+
+        local t = Instance.new("TextLabel")
+        t.Size = UDim2.new(1, 0, 1, 0)
+        t.BackgroundTransparency = 1
+        t.Font = FONT_B
+        t.TextSize = 13
+        t.TextColor3 = teamColor
+        t.TextStrokeColor3 = Color3.new(0, 0, 0)
+        t.TextStrokeTransparency = 0.25
+        t.Text = tostring(player[State.NameMode])
+        t.Parent = b
+        text = t
+    end)
+
+    if not okBb then
+        pcall(function() if bb then bb:Destroy() end end)
+        bb = nil
+        text = nil
+    end
+
+    return { hl = hl, bb = bb, label = text }
+end
+
+local function paintESP(entry, teamColor, text)
+    if entry.hl then
+        if entry.hl.IsA and entry.hl:IsA("Highlight") then
+            entry.hl.FillColor = teamColor
+        elseif entry.hl.IsA and entry.hl:IsA("SelectionBox") then
+            entry.hl.Color3 = teamColor
+        end
+    end
+    if entry.label then
+        entry.label.TextColor3 = teamColor
+        entry.label.Text = text
+    end
+end
+
+local function tick()
+    if not unlocked then
+        for char in pairs(trackedChars) do
+            removeESPFor(char)
+        end
+        return 0
+    end
+
+    local aliveChars = {}
+    local count = 0
+    local lpRoot = LP.Character and LP.Character:FindFirstChild("HumanoidRootPart")
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP and plr.Character then
+            local char = plr.Character
+            aliveChars[char] = true
+
+            local root = char:FindFirstChild("HumanoidRootPart")
+            local hum = char:FindFirstChildOfClass("Humanoid")
+            local show = State.Esp and root ~= nil and hum ~= nil and hum.Health > 0
+
+            if show and State.TeamCheck and plr.TeamColor == LP.TeamColor then
+                show = false
+            end
+
+            if show then
+                count = count + 1
+                local dist = 0
+                if lpRoot and root then
+                    dist = math.floor((lpRoot.Position - root.Position).Magnitude)
+                end
+
+                local entry = trackedChars[char]
+                local hlOk = entry and entry.hl ~= nil and entry.hl.Parent == char
+                local bbOk = entry and (entry.bb == nil or entry.bb.Parent == char)
+                if hlOk and bbOk then
+                    paintESP(entry, plr.TeamColor.Color, string.format("%s  ·  %dm", tostring(plr[State.NameMode]), dist))
+                else
+                    if entry then removeESPFor(char) end
+                    local created = createESP(plr, char)
+                    if created.hl then
+                        trackedChars[char] = created
+                    else
+                        if created.bb then pcall(function() created.bb:Destroy() end) end
+                    end
+                end
+            elseif trackedChars[char] then
+                removeESPFor(char)
+            end
+        end
+    end
+
+    for char in pairs(trackedChars) do
+        if not aliveChars[char] or not char.Parent then
+            removeESPFor(char)
+        end
+    end
+
+    return count
+end
+
+updateStatus = function(count)
+    if State.Esp then
+        statusDot.BackgroundColor3 = C.ink
+        statusText.Text = "运行中"
+        countLabel.Text = tostring(count or 0) .. " 人"
+    else
+        statusDot.BackgroundColor3 = C.muted
+        statusText.Text = "已暂停"
+        countLabel.Text = ""
+    end
+end
+
+local api = {}
+
+local function destroy()
+    if destroyed then return end
+    destroyed = true
+
+    for char in pairs(trackedChars) do
+        removeESPFor(char)
+    end
+    pcall(sweepLegacy)
+
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    conns = {}
+
+    unlocked = false
+
+    if screen then
+        pcall(function() screen:Destroy() end)
+    end
+
+    if getgenv and getgenv()._CiESP == api then
+        getgenv()._CiESP = nil
+    end
+end
+
+api.Destroy = destroy
+api.Version = "辞制作"
+
+pcall(sweepLegacy)
+
+spawnT(function()
+    while not destroyed do
+        local ok, result = pcall(tick)
+        if ok then
+            pcall(updateStatus, result)
+        else
+            warn("[辞制作] " .. tostring(result))
+        end
+        waitT(0.1)
+    end
+end)
+
+notify("辞制作 · 请输入卡密解锁")
+
+if getgenv then
+    getgenv()._CiESP = api
+end
+
+end)
+
+if not okAll then
+    showError(errAll)
+    warn("[辞制作] " .. tostring(errAll))
+end
