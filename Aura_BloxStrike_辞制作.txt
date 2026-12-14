@@ -1,0 +1,1526 @@
+--[[
+    Aura · BloxStrike 中文极简版
+    作者: 辞制作
+    基础功能:
+      1. 玩家透视：方框 / 名字 / 距离 / 血条 / 隔墙可见
+      2. 仅显示敌人（队伍过滤）
+      3. 暴力自瞄：自动锁敌开火、穿墙瞄准、距离选择
+      4. 无后坐力、无散布
+      5. 极简留白中文 UI，可拖动，可收起为 Aura 悬浮球
+]]
+
+if getgenv and getgenv()._AuraBS and type(getgenv()._AuraBS.Destroy) == "function" then
+    pcall(getgenv()._AuraBS.Destroy)
+end
+
+local Players = game:GetService("Players")
+local TweenService = game:GetService("TweenService")
+local UserInputService = game:GetService("UserInputService")
+local RunService = game:GetService("RunService")
+local ReplicatedStorage = game:GetService("ReplicatedStorage")
+local Workspace = game:GetService("Workspace")
+
+local LP = Players.LocalPlayer
+if not LP then
+    for _ = 1, 100 do
+        if Players.LocalPlayer then break end
+        pcall(function() wait(0.1) end)
+    end
+    LP = Players.LocalPlayer
+end
+
+pcall(function()
+    if type(setfpscap) == "function" then
+        setfpscap(240)
+    end
+end)
+
+--// 基础兼容 \\--
+local T = nil
+pcall(function() T = task end)
+
+local function spawnT(fn, ...)
+    if T and T.spawn then
+        T.spawn(fn, ...)
+    else
+        coroutine.wrap(fn)(...)
+    end
+end
+
+local function waitT(t)
+    if T and T.wait then
+        return T.wait(t)
+    elseif wait then
+        return wait(t)
+    end
+end
+
+local function clamp(v, lo, hi)
+    if v < lo then return lo end
+    if v > hi then return hi end
+    return v
+end
+
+local function off(x, y)
+    return UDim2.new(0, x, 0, y)
+end
+
+local function fontEnum(name, fallback)
+    local ok, f = pcall(function()
+        return Enum.Font[name]
+    end)
+    if ok and f then return f end
+    return fallback
+end
+
+local FONT = Enum.Font.Gotham
+local FONT_M = fontEnum("GothamMedium", FONT)
+local FONT_B = fontEnum("GothamBold", FONT)
+
+local function showError(msg)
+    pcall(function()
+        if not LP then return end
+        local pg = LP:FindFirstChild("PlayerGui")
+        if not pg then return end
+        local old = pg:FindFirstChild("AuraBS_Error")
+        if old then old:Destroy() end
+        local g = Instance.new("ScreenGui")
+        g.Name = "AuraBS_Error"
+        g.ResetOnSpawn = false
+        g.DisplayOrder = 5000
+        local f = Instance.new("Frame")
+        f.AnchorPoint = Vector2.new(0.5, 0.5)
+        f.Position = UDim2.new(0.5, 0, 0.5, 0)
+        f.Size = off(320, 160)
+        f.BackgroundColor3 = Color3.fromRGB(250, 250, 248)
+        f.BorderSizePixel = 0
+        f.Parent = g
+        local okc = pcall(function()
+            local c = Instance.new("UICorner")
+            c.CornerRadius = UDim.new(0, 12)
+            c.Parent = f
+        end)
+        local t = Instance.new("TextLabel")
+        t.Position = off(14, 14)
+        t.Size = UDim2.new(1, -28, 1, -28)
+        t.BackgroundTransparency = 1
+        t.TextWrapped = true
+        t.TextSize = 12
+        t.Font = FONT_M
+        t.TextColor3 = Color3.fromRGB(190, 50, 40)
+        t.TextXAlignment = Enum.TextXAlignment.Left
+        t.TextYAlignment = Enum.TextYAlignment.Top
+        t.Text = "[Aura · BloxStrike] 脚本报错:\n" .. tostring(msg)
+        t.Parent = f
+        g.Parent = pg
+    end)
+end
+
+--// 主流程 \\--
+local okAll, errAll = pcall(function()
+
+local State = {
+    Esp = true,
+    OnlyEnemies = true,
+    Ragebot = true,
+    ThroughWalls = true,
+    NoRecoil = true,
+    NoSpread = true,
+    DistMode = "远",
+}
+
+local DISTANCES = {
+    ["近"] = 120,
+    ["中"] = 260,
+    ["远"] = 450,
+    ["无限"] = 99999,
+}
+
+local destroyed = false
+local conns = {}
+
+local function addConn(c)
+    if c then table.insert(conns, c) end
+    return c
+end
+
+local C = {
+    paper  = Color3.fromRGB(250, 250, 248),
+    card   = Color3.fromRGB(242, 242, 239),
+    line   = Color3.fromRGB(226, 226, 222),
+    text   = Color3.fromRGB(24, 24, 22),
+    muted  = Color3.fromRGB(150, 150, 145),
+    ink    = Color3.fromRGB(24, 24, 22),
+}
+
+local ENEMY_COLOR = Color3.fromRGB(255, 92, 92)
+local TEAM_COLOR = Color3.fromRGB(94, 176, 255)
+local HP_COLOR = Color3.fromRGB(60, 220, 140)
+
+--// 小工具 \\--
+local function addCorner(parent, px)
+    local ok, c = pcall(function()
+        local x = Instance.new("UICorner")
+        x.CornerRadius = UDim.new(0, px)
+        x.Parent = parent
+        return x
+    end)
+    if ok then return c end
+end
+
+local function addStroke(parent, color, thickness, transparency)
+    local ok, s = pcall(function()
+        local x = Instance.new("UIStroke")
+        x.Color = color
+        x.Thickness = thickness or 1
+        x.Transparency = transparency or 0
+        x.Parent = parent
+        return x
+    end)
+    if ok then return s end
+end
+
+local function addUIScale(parent, v)
+    local ok, s = pcall(function()
+        local x = Instance.new("UIScale")
+        x.Scale = v
+        x.Parent = parent
+        return x
+    end)
+    if ok then return s end
+end
+
+local function playTween(inst, info, props)
+    local ok, t = pcall(function()
+        return TweenService:Create(inst, info, props)
+    end)
+    if ok and t then
+        t:Play()
+        return t
+    end
+    for k, v in pairs(props) do
+        pcall(function() inst[k] = v end)
+    end
+end
+
+local function label(parent, text, pos, size, textSize, color, font, align)
+    local l = Instance.new("TextLabel")
+    l.BackgroundTransparency = 1
+    l.Position = pos
+    l.Size = size
+    l.Font = font or FONT_M
+    l.TextSize = textSize
+    l.TextColor3 = color or C.text
+    l.Text = text
+    if align then l.TextXAlignment = align end
+    l.TextYAlignment = Enum.TextYAlignment.Center
+    l.Parent = parent
+    return l
+end
+
+local function viewport()
+    local cam = Workspace.CurrentCamera
+    if cam and cam.ViewportSize then
+        return cam.ViewportSize
+    end
+    return Vector2.new(1000, 600)
+end
+
+local function uiFit()
+    local vp = viewport()
+    return clamp(math.min(vp.X / 820, vp.Y / 600), 0.6, 1)
+end
+
+local function clampPos(pos, w, h)
+    local vp = viewport()
+    local x = clamp(pos.X.Offset, 0, math.max(0, vp.X - w))
+    local y = clamp(pos.Y.Offset, 0, math.max(0, vp.Y - h))
+    return UDim2.new(0, x, 0, y)
+end
+
+local function centerPos(w, h)
+    local vp = viewport()
+    return clampPos(UDim2.new(0, (vp.X - w) / 2, 0, (vp.Y - h) / 2), w, h)
+end
+
+local function notify(text)
+    spawnT(function()
+        for _ = 1, 20 do
+            if destroyed then break end
+            local ok = pcall(function()
+                game:GetService("StarterGui"):SetCore("SendNotification", {
+                    Title = "Aura",
+                    Text = text,
+                    Duration = 4,
+                })
+            end)
+            if ok then break end
+            waitT(0.25)
+        end
+    end)
+end
+
+--// 加载 BloxStrike 模块 \\--
+local function deepFind(root, path)
+    local cur = root
+    for _, name in ipairs(path) do
+        if not cur then return nil end
+        local ok, child = pcall(function()
+            return cur:FindFirstChild(name)
+        end)
+        if not ok then return nil end
+        cur = child
+    end
+    return cur
+end
+
+local function tryRequire(inst)
+    if not inst then return nil end
+    local ok, res = pcall(require, inst)
+    if ok then return res end
+    return nil
+end
+
+local M = {}
+pcall(function()
+    M.Weapon = tryRequire(deepFind(ReplicatedStorage, { "Components", "Weapon" }))
+    M.Bullet = tryRequire(deepFind(ReplicatedStorage, { "Components", "Weapon", "Classes", "Bullet" }))
+    M.InventoryController = tryRequire(deepFind(ReplicatedStorage, { "Controllers", "InventoryController" }))
+    M.CameraController = tryRequire(deepFind(ReplicatedStorage, { "Controllers", "CameraController" }))
+    M.Remotes = tryRequire(deepFind(ReplicatedStorage, { "Database", "Security", "Remotes" }))
+    M.Router = tryRequire(deepFind(ReplicatedStorage, { "Database", "Security", "Router" }))
+    M.GameState = tryRequire(deepFind(ReplicatedStorage, { "Database", "Components", "GameState" }))
+    M.IsPlayingTeam = tryRequire(deepFind(ReplicatedStorage, { "Components", "Common", "IsPlayingTeam" }))
+    M.CharacterResolver = tryRequire(deepFind(ReplicatedStorage, { "Components", "Common", "CharacterResolver" }))
+    M.WeaponTimings = tryRequire(deepFind(ReplicatedStorage, { "Components", "Common", "WeaponTimings" }))
+end)
+
+--// 反作弊绕过（武器数据 + 环境信息） \\--
+pcall(function()
+    if M.Weapon then
+        local shootFn = M.Weapon.shoot
+        local getUp = debug.getupvalue
+        local setUp = debug.setupvalue
+        if type(getUp) == "function" and type(setUp) == "function" then
+            local sharedData
+            if type(shootFn) == "function" then
+                for i = 1, 64 do
+                    local ok, name, val = pcall(getUp, shootFn, i)
+                    if not ok or name == nil then break end
+                    if type(val) == "table" and val ~= M.Weapon and rawget(val, "AK-47") ~= nil then
+                        sharedData = val
+                        pcall(setUp, shootFn, i, {})
+                        break
+                    end
+                end
+            end
+            if sharedData and type(M.Weapon.new) == "function" then
+                for i = 1, 64 do
+                    local ok, name, val = pcall(getUp, M.Weapon.new, i)
+                    if not ok or name == nil then break end
+                    if val == sharedData then
+                        pcall(setUp, M.Weapon.new, i, M.Weapon)
+                        break
+                    end
+                end
+            end
+        end
+    end
+end)
+
+pcall(function()
+    if type(hookfunction) ~= "function" then return end
+    local genv = (type(typeof) == "function" and typeof(getrenv) == "function") and getrenv() or nil
+    if genv and type(genv.debug) == "table" and type(genv.debug.info) == "function" then
+        local already = false
+        if type(isfunctionhooked) == "function" then
+            local ok, res = pcall(isfunctionhooked, genv.debug.info)
+            already = ok and res == true
+        end
+        if not already then
+            local ok = pcall(hookfunction, genv.debug.info, function() end)
+            if not ok then
+                pcall(function()
+                    hookfunction(genv.debug.info, newcclosure(function() end))
+                end)
+            end
+        end
+    end
+end)
+
+--// 玩家 / 角色工具 \\--
+local function modelOwnedBy(model, plr)
+    if not model or not plr then return false end
+    if model.Name == plr.Name then return true end
+    local ok, owner = pcall(function()
+        return model:GetAttribute("PresentationOwnerUserId")
+    end)
+    return ok and owner == plr.UserId
+end
+
+local function rootOf(char)
+    if not char then return nil end
+    local okR, root = pcall(function()
+        local r = char.PrimaryPart or char:FindFirstChild("HumanoidRootPart")
+        if r and r:IsA("BasePart") then return r end
+    end)
+    if okR then return root end
+    return nil
+end
+
+local function isParked(root)
+    if not root then return true end
+    local ok, p = pcall(function()
+        return root.Position
+    end)
+    if not ok or not p then return true end
+    return p.Y < -50 and math.abs(p.X) < 40 and math.abs(p.Z) < 40
+end
+
+local function usableChar(char)
+    if not char or not char.Parent then return false end
+    local root = rootOf(char)
+    if not root then return false end
+    if isParked(root) then return false end
+    return true
+end
+
+local function folderCharacter(plr, folder)
+    if not folder then return nil end
+    local ok, children = pcall(function()
+        return folder:GetChildren()
+    end)
+    if not ok or not children then return nil end
+    for _, child in ipairs(children) do
+        if child:IsA("Model") and modelOwnedBy(child, plr) and usableChar(child) then
+            return child
+        end
+        if child:IsA("Folder") then
+            for _, sub in ipairs(child:GetChildren()) do
+                if sub:IsA("Model") and modelOwnedBy(sub, plr) and usableChar(sub) then
+                    return sub
+                end
+            end
+        end
+    end
+    return nil
+end
+
+local charCache = setmetatable({}, { __mode = "k" })
+
+local function getLocalCharacter()
+    local ok, ch = pcall(function()
+        if M.CharacterResolver and type(M.CharacterResolver.getLocalCharacter) == "function" then
+            return M.CharacterResolver.getLocalCharacter()
+        end
+    end)
+    if ok and usableChar(ch) then return ch end
+    if usableChar(LP.Character) then return LP.Character end
+    local found = folderCharacter(LP, Workspace:FindFirstChild("Characters"))
+    if found then return found end
+    return folderCharacter(LP, ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters"))
+end
+
+local function getCharacter(plr)
+    if plr == LP then return getLocalCharacter() end
+    local cached = charCache[plr]
+    if cached and usableChar(cached) and modelOwnedBy(cached, plr) then
+        return cached
+    end
+    local c = nil
+    if usableChar(plr.Character) and modelOwnedBy(plr.Character, plr) then
+        c = plr.Character
+    end
+    if not c then
+        c = folderCharacter(plr, Workspace:FindFirstChild("Characters"))
+    end
+    if not c then
+        c = folderCharacter(plr, ReplicatedStorage:FindFirstChild("_PVS_CulledCharacters"))
+    end
+    if not c then
+        local ok, res = pcall(function()
+            if M.CharacterResolver and type(M.CharacterResolver.getPlayerCharacter) == "function" then
+                return M.CharacterResolver.getPlayerCharacter(plr)
+            end
+        end)
+        if ok and usableChar(res) then c = res end
+    end
+    if c then charCache[plr] = c end
+    return c
+end
+
+local function inGame(plr)
+    if not plr then return false end
+    local t = plr:GetAttribute("Team")
+    if type(M.IsPlayingTeam) == "function" then
+        local ok, res = pcall(M.IsPlayingTeam, t)
+        if ok then return res == true end
+    end
+    return t == "Terrorists" or t == "Counter-Terrorists"
+end
+
+local function isDeathmatch()
+    local ok, mode = pcall(function()
+        return Workspace:GetAttribute("Gamemode")
+    end)
+    return ok and mode == "Deathmatch"
+end
+
+local function healthOf(plr, char)
+    local h = plr and plr:GetAttribute("Health")
+    if type(h) ~= "number" and char then
+        h = char:GetAttribute("Health")
+    end
+    if type(h) ~= "number" then h = 100 end
+    return h
+end
+
+local function isAlive(plr, char)
+    if not usableChar(char) then return false end
+    if plr:GetAttribute("Dead") == true or char:GetAttribute("Dead") == true then return false end
+    if plr:GetAttribute("Invincible") == true or char:GetAttribute("Invincible") == true then return false end
+    return healthOf(plr, char) > 0
+end
+
+--// 极简 UI 控件 \\--
+local function createSwitch(parent, initial, changed)
+    local on = initial and true or false
+    local track = Instance.new("TextButton")
+    track.AnchorPoint = Vector2.new(1, 0.5)
+    track.Position = UDim2.new(1, 0, 0.5, 0)
+    track.Size = off(40, 22)
+    track.BackgroundColor3 = on and C.ink or C.card
+    track.AutoButtonColor = false
+    track.Text = ""
+    track.BorderSizePixel = 0
+    track.Parent = parent
+    addCorner(track, 999)
+    local trackStroke = addStroke(track, C.line, 1, on and 1 or 0)
+
+    local knob = Instance.new("Frame")
+    knob.Size = off(16, 16)
+    knob.AnchorPoint = Vector2.new(0, 0.5)
+    knob.Position = on and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)
+    knob.BackgroundColor3 = Color3.new(1, 1, 1)
+    knob.BorderSizePixel = 0
+    knob.Parent = track
+    addCorner(knob, 999)
+
+    local info = TweenInfo.new(0.18, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+    local function set(value, silent)
+        on = value and true or false
+        playTween(track, info, {BackgroundColor3 = on and C.ink or C.card})
+        playTween(knob, info, {Position = on and UDim2.new(1, -19, 0.5, 0) or UDim2.new(0, 3, 0.5, 0)})
+        if trackStroke then trackStroke.Transparency = on and 1 or 0 end
+        if not silent then changed(on) end
+    end
+
+    addConn(track.MouseButton1Click:Connect(function()
+        set(not on)
+    end))
+    return set
+end
+
+local function createSegmented(parent, options, initial, changed)
+    local holder = Instance.new("Frame")
+    holder.AnchorPoint = Vector2.new(1, 0.5)
+    holder.Position = UDim2.new(1, 0, 0.5, 0)
+    holder.Size = off(164, 28)
+    holder.BackgroundColor3 = C.card
+    holder.BorderSizePixel = 0
+    holder.Parent = parent
+    addCorner(holder, 9)
+
+    local pad = Instance.new("UIPadding")
+    pad.PaddingLeft = UDim.new(0, 3)
+    pad.PaddingRight = UDim.new(0, 3)
+    pad.PaddingTop = UDim.new(0, 3)
+    pad.PaddingBottom = UDim.new(0, 3)
+    pad.Parent = holder
+
+    local lay = Instance.new("UIListLayout")
+    lay.FillDirection = Enum.FillDirection.Horizontal
+    lay.VerticalAlignment = Enum.VerticalAlignment.Center
+    lay.Padding = UDim.new(0, 2)
+    lay.Parent = holder
+
+    local buttons = {}
+
+    local function select(key, silent)
+        for k, data in pairs(buttons) do
+            local active = (k == key)
+            data.btn.BackgroundColor3 = active and C.ink or C.card
+            data.btn.TextColor3 = active and Color3.new(1, 1, 1) or C.muted
+            data.btn.Font = active and FONT_B or FONT_M
+        end
+        if not silent then changed(key) end
+    end
+
+    for _, opt in ipairs(options) do
+        local btn = Instance.new("TextButton")
+        btn.Size = off(38, 22)
+        btn.BackgroundColor3 = C.card
+        btn.BorderSizePixel = 0
+        btn.Text = opt.label
+        btn.TextSize = 10
+        btn.Font = FONT_M
+        btn.TextColor3 = C.muted
+        btn.AutoButtonColor = false
+        btn.Parent = holder
+        addCorner(btn, 7)
+        buttons[opt.key] = { btn = btn }
+        addConn(btn.MouseButton1Click:Connect(function()
+            select(opt.key)
+        end))
+    end
+
+    select(initial, true)
+    return select
+end
+
+local function makeSection(parent, titleText)
+    local f = Instance.new("Frame")
+    f.Size = UDim2.new(1, 0, 0, 24)
+    f.BackgroundTransparency = 1
+    f.Parent = parent
+    label(f, titleText, off(0, 8), UDim2.new(1, 0, 0, 14), 10, C.muted, FONT_B)
+    return f
+end
+
+local function makeRow(parent, titleText, descText, reserveRight)
+    local row = Instance.new("Frame")
+    row.BackgroundTransparency = 1
+    row.Size = UDim2.new(1, 0, 0, 50)
+    row.Parent = parent
+
+    label(row, titleText, off(0, 6), UDim2.new(1, -((reserveRight or 0) + 8), 0, 17), 13, C.text, FONT_B)
+    if descText then
+        label(row, descText, off(0, 24), UDim2.new(1, -((reserveRight or 0) + 8), 0, 14), 10, C.muted, FONT_M)
+    end
+
+    local hair = Instance.new("Frame")
+    hair.AnchorPoint = Vector2.new(0, 1)
+    hair.Position = UDim2.new(0, 0, 1, 0)
+    hair.Size = UDim2.new(1, 0, 0, 1)
+    hair.BackgroundColor3 = C.line
+    hair.BorderSizePixel = 0
+    hair.Parent = row
+    return row
+end
+
+--// 界面父级 \\--
+local pg = LP:FindFirstChild("PlayerGui")
+if not pg then
+    local okPg, res = pcall(function()
+        return LP:WaitForChild("PlayerGui", 10)
+    end)
+    if okPg then pg = res end
+end
+if not pg then
+    error("找不到 PlayerGui，请进入游戏后再注入")
+end
+
+--// ESP 绘制层 \\--
+local espGui = Instance.new("ScreenGui")
+espGui.Name = "AuraBS_ESP"
+espGui.ResetOnSpawn = false
+espGui.IgnoreGuiInset = true
+espGui.DisplayOrder = 50
+espGui.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+espGui.Parent = pg
+
+local espPool = {}
+
+local function createESPUI()
+    local root = Instance.new("Frame")
+    root.BackgroundTransparency = 1
+    root.BorderSizePixel = 0
+    root.Visible = false
+    root.Parent = espGui
+
+    local edges = {}
+    local function edge(pos, size, anchor)
+        local e = Instance.new("Frame")
+        e.BackgroundColor3 = ENEMY_COLOR
+        e.BorderSizePixel = 0
+        e.AnchorPoint = anchor or Vector2.new(0, 0)
+        e.Position = pos
+        e.Size = size
+        e.Parent = root
+        return e
+    end
+
+    edges[1] = edge(UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 2))
+    edges[2] = edge(UDim2.new(0, 1, 0, 1), UDim2.new(1, 0, 0, 2), Vector2.new(0, 1))
+    edges[3] = edge(UDim2.new(0, 0, 0.5, 0), UDim2.new(0, 2, 1, 0), Vector2.new(0, 0.5))
+    edges[4] = edge(UDim2.new(1, 0, 0.5, 0), UDim2.new(0, 2, 1, 0), Vector2.new(1, 0.5))
+
+    local nameLabel = Instance.new("TextLabel")
+    nameLabel.BackgroundTransparency = 1
+    nameLabel.AnchorPoint = Vector2.new(0.5, 1)
+    nameLabel.Size = off(260, 16)
+    nameLabel.Font = FONT_B
+    nameLabel.TextSize = 12
+    nameLabel.TextColor3 = Color3.new(1, 1, 1)
+    nameLabel.TextStrokeColor3 = Color3.new(0, 0, 0)
+    nameLabel.TextStrokeTransparency = 0.2
+    nameLabel.TextXAlignment = Enum.TextXAlignment.Center
+    nameLabel.TextYAlignment = Enum.TextYAlignment.Center
+    nameLabel.Visible = false
+    nameLabel.Parent = root
+
+    local hpBg = Instance.new("Frame")
+    hpBg.BackgroundColor3 = Color3.fromRGB(15, 15, 15)
+    hpBg.BackgroundTransparency = 0.35
+    hpBg.BorderSizePixel = 0
+    hpBg.Parent = root
+
+    local hpFill = Instance.new("Frame")
+    hpFill.AnchorPoint = Vector2.new(0, 1)
+    hpFill.Position = UDim2.new(0, 0, 1, 0)
+    hpFill.Size = UDim2.new(1, 0, 1, 0)
+    hpFill.BackgroundColor3 = HP_COLOR
+    hpFill.BorderSizePixel = 0
+    hpFill.Parent = hpBg
+
+    return {
+        root = root,
+        edges = edges,
+        nameLabel = nameLabel,
+        hpBg = hpBg,
+        hpFill = hpFill,
+    }
+end
+
+local function getESPUI(plr)
+    local ui = espPool[plr]
+    if not ui then
+        ui = createESPUI()
+        espPool[plr] = ui
+    end
+    return ui
+end
+
+local function projectCharacter(char, cam)
+    local cf, size
+    local ok = pcall(function()
+        cf, size = char:GetBoundingBox()
+    end)
+    if not ok or typeof(cf) ~= "CFrame" or typeof(size) ~= "Vector3" then
+        local root = rootOf(char)
+        if not root then return nil end
+        cf = root.CFrame
+        size = Vector3.new(3.4, 5.6, 1.6)
+    end
+    if size.Y < 0.5 then return nil end
+
+    local hx, hy, hz = size.X * 0.5, size.Y * 0.5, size.Z * 0.5
+    local minX, minY = math.huge, math.huge
+    local maxX, maxY = -math.huge, -math.huge
+    local signs = { -1, 1 }
+    for _, sx in ipairs(signs) do
+        for _, sy in ipairs(signs) do
+            for _, sz in ipairs(signs) do
+                local wp = cf:PointToWorldSpace(Vector3.new(sx * hx, sy * hy, sz * hz))
+                local sp = cam:WorldToViewportPoint(wp)
+                if sp.Z <= 0 then return nil end
+                if sp.X < minX then minX = sp.X end
+                if sp.X > maxX then maxX = sp.X end
+                if sp.Y < minY then minY = sp.Y end
+                if sp.Y > maxY then maxY = sp.Y end
+            end
+        end
+    end
+
+    local vp = cam.ViewportSize
+    if maxX < 0 or minX > vp.X or maxY < 0 or minY > vp.Y then return nil end
+    local w, h = maxX - minX, maxY - minY
+    if w < 2 or h < 2 or w > vp.X * 1.5 or h > vp.Y * 1.5 then return nil end
+    return minX, minY, w, h
+end
+
+local function hideAllESP()
+    for _, ui in pairs(espPool) do
+        if ui.root.Visible then ui.root.Visible = false end
+    end
+end
+
+local function updateESP()
+    if not State.Esp then
+        hideAllESP()
+        return 0
+    end
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        hideAllESP()
+        return 0
+    end
+
+    local used = {}
+    local count = 0
+    local dm = isDeathmatch()
+    local lpInGame = inGame(LP)
+    local localTeam = LP:GetAttribute("Team")
+    local camPos = cam.CFrame.Position
+
+    if lpInGame or dm then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LP then
+                local enemy = dm or (plr:GetAttribute("Team") ~= localTeam)
+                local valid = dm and true or (inGame(plr) and (enemy or not State.OnlyEnemies))
+                if valid then
+                    local char = getCharacter(plr)
+                    if char and isAlive(plr, char) then
+                        local box = projectCharacter(char, cam)
+                        if box then
+                            local minX, minY, w, h = box
+                            local root = rootOf(char)
+                            local dist = 0
+                            if root then
+                                local okD, d = pcall(function()
+                                    return (root.Position - camPos).Magnitude
+                                end)
+                                if okD and d then dist = d end
+                            end
+                            local hp = healthOf(plr, char)
+                            local ratio = clamp(hp / 100, 0, 1)
+                            local color = enemy and ENEMY_COLOR or TEAM_COLOR
+
+                            local ui = getESPUI(plr)
+                            ui.root.Position = off(minX, minY)
+                            ui.root.Size = off(w, h)
+                            ui.root.Visible = true
+                            for i = 1, 4 do
+                                ui.edges[i].BackgroundColor3 = color
+                            end
+                            ui.nameLabel.Text = string.format(
+                                "%s  ·  %dm  ·  %dHP",
+                                plr.Name,
+                                math.floor(dist + 0.5),
+                                math.floor(hp + 0.5)
+                            )
+                            ui.nameLabel.Position = UDim2.new(0.5, 0, 0, -3)
+                            ui.nameLabel.Visible = true
+                            ui.hpBg.Position = off(-6, 0)
+                            ui.hpBg.Size = off(3, h)
+                            ui.hpFill.Size = UDim2.new(1, 0, ratio, 0)
+                            ui.hpFill.BackgroundColor3 = HP_COLOR
+                            ui.hpBg.Visible = true
+
+                            used[plr] = true
+                            count = count + 1
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    for plr, ui in pairs(espPool) do
+        if not used[plr] and ui.root.Visible then
+            ui.root.Visible = false
+        end
+    end
+    return count
+end
+
+--// 暴力自瞄 \\--
+local lastShot = 0
+local hookCfg = {
+    Enabled = true,
+    NoRecoil = State.NoRecoil,
+    NoSpread = State.NoSpread,
+}
+if getgenv then
+    getgenv().AuraBSConfig = hookCfg
+end
+
+local function getWeapon()
+    local ctrl = M.InventoryController
+    if type(ctrl) ~= "table" or type(ctrl.peekCurrentEquippedForMovement) ~= "function" then
+        return nil
+    end
+    local ok, w = pcall(ctrl.peekCurrentEquippedForMovement)
+    if not ok or type(w) ~= "table" or type(w.Properties) ~= "table" then return nil end
+    if w.Properties.Class ~= "Weapon" then return nil end
+    return w
+end
+
+local function drawFinished(weapon)
+    local wt = tonumber(weapon.WeaponEquippedTick)
+    if not wt then return true end
+    local drawTime = 0.5
+    local wtMod = M.WeaponTimings
+    if type(wtMod) == "table" and type(wtMod.DrawSeconds) == "function" then
+        local ok, d = pcall(wtMod.DrawSeconds, weapon.Name)
+        if ok and type(d) == "number" then drawTime = d end
+    end
+    local now = (type(tick) == "function" and tick()) or os.clock()
+    return now - wt > drawTime + 0.05
+end
+
+local function weaponReady(weapon)
+    local remotes = M.Remotes
+    local shootRemote = remotes and remotes.Inventory and remotes.Inventory.ShootWeapon
+    return weapon ~= nil
+        and shootRemote ~= nil
+        and type(shootRemote.Send) == "function"
+        and weapon.IsDestroyed ~= true
+        and weapon.IsEquipped ~= false
+        and weapon.IsReloading ~= true
+        and drawFinished(weapon)
+        and (type(weapon.Rounds) ~= "number" or weapon.Rounds > 0)
+end
+
+local function shotOrigin(char)
+    if not char then return nil end
+    local cp = char:FindFirstChild("CameraPart")
+    if cp and cp:IsA("BasePart") then return cp.Position end
+    local head = char:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then return head.Position end
+    return nil
+end
+
+local function targetPart(char)
+    local head = char:FindFirstChild("Head")
+    if head and head:IsA("BasePart") then return head end
+    local names = { "Torso", "UpperTorso", "LowerTorso", "HumanoidRootPart", "Body" }
+    for _, name in ipairs(names) do
+        local p = char:FindFirstChild(name)
+        if p and p:IsA("BasePart") then return p end
+    end
+    return nil
+end
+
+local function lineOfSight(origin, targetPos, targetChar, localChar)
+    local ok, hit = pcall(function()
+        local params = RaycastParams.new()
+        params.FilterType = Enum.RaycastFilterType.Exclude
+        local ignore = { Workspace.CurrentCamera }
+        if localChar then table.insert(ignore, localChar) end
+        params.FilterDescendantsInstances = ignore
+        params.IgnoreWater = true
+        return Workspace:Raycast(origin, targetPos - origin, params)
+    end)
+    if not ok then return true end
+    if hit == nil then return true end
+    if hit.Instance and targetChar and hit.Instance:IsDescendantOf(targetChar) then
+        return true
+    end
+    return false
+end
+
+local function findRageTarget(localChar, origin)
+    local cam = Workspace.CurrentCamera
+    local maxDist = DISTANCES[State.DistMode] or 450
+    local dm = isDeathmatch()
+    local localTeam = LP:GetAttribute("Team")
+    local best, bestDist
+    local originPos = origin or (cam and cam.CFrame.Position)
+    if not originPos then return nil end
+
+    for _, plr in ipairs(Players:GetPlayers()) do
+        if plr ~= LP then
+            local enemy = dm or (inGame(plr) and plr:GetAttribute("Team") ~= localTeam)
+            if enemy and (dm or inGame(LP)) then
+                local char = getCharacter(plr)
+                if char and char ~= localChar and isAlive(plr, char) then
+                    local part = targetPart(char)
+                    if part then
+                        local okD, dist = pcall(function()
+                            return (part.Position - originPos).Magnitude
+                        end)
+                        if okD and dist and dist <= maxDist then
+                            if best == nil or dist < bestDist then
+                                if State.ThroughWalls or lineOfSight(originPos, part.Position, char, localChar) then
+                                    best = { player = plr, char = char, part = part }
+                                    bestDist = dist
+                                end
+                            end
+                        end
+                    end
+                end
+            end
+        end
+    end
+    return best, bestDist
+end
+
+local function updateRagebot()
+    if not State.Ragebot then return end
+    if M.GameState and type(M.GameState.GetState) == "function" then
+        local ok, state = pcall(M.GameState.GetState)
+        if ok and state == "Buy Period" then return end
+    end
+
+    local localChar = getLocalCharacter()
+    if not localChar or not isAlive(LP, localChar) then return end
+
+    local weapon = getWeapon()
+    if not weapon or not weaponReady(weapon) then return end
+
+    local now = os.clock()
+    local fireModes = weapon.Properties.FireModes
+    local primary = fireModes and fireModes.Primary
+    local fireRate = tonumber((primary and primary.FireRate) or weapon.Properties.FireRate) or 0.1
+    fireRate = math.max(fireRate, 0.001)
+    if now - lastShot < fireRate then return end
+
+    local origin = shotOrigin(localChar)
+    if not origin then
+        local cam = Workspace.CurrentCamera
+        if cam then origin = cam.CFrame.Position end
+    end
+    if not origin then return end
+
+    local target = findRageTarget(localChar, origin)
+    if not target then return end
+
+    local remotes = M.Remotes
+    local remote = remotes and remotes.Inventory and remotes.Inventory.ShootWeapon
+    if not remote or type(remote.Send) ~= "function" then return end
+
+    local aimPos = target.part.Position
+    -- 轻微提前量，命中移动目标更稳
+    pcall(function()
+        local vel = target.part.AssemblyLinearVelocity
+        if typeof(vel) == "Vector3" then
+            aimPos = aimPos + vel * 0.025
+        end
+    end)
+
+    local delta = aimPos - origin
+    if delta.Magnitude <= 0.001 then return end
+    local dir = delta.Unit
+
+    local bulletCount = math.max(math.floor(tonumber(weapon.Properties.BulletsPerShot) or 1), 1)
+    local bullets = {}
+    for i = 1, bulletCount do
+        bullets[i] = { Direction = dir, Origin = origin }
+    end
+
+    local seq = (tonumber(weapon.ShotSeq) or 0) + 1
+    weapon.ShotSeq = seq
+
+    local payload = {
+        IsSniperScoped = weapon.IsSniperScoped,
+        ShootingHand = weapon.ShootingHand,
+        Identifier = weapon.Identifier,
+        Seq = seq,
+        Bullets = bullets,
+    }
+
+    if M.Router and type(M.Router.broadcastRouter) == "function" then
+        local okV, viewTick = pcall(M.Router.broadcastRouter, "GetRemoteViewTick")
+        if okV and type(viewTick) == "number" then
+            payload.ViewTick = viewTick
+        end
+    end
+
+    local okSend = pcall(remote.Send, payload)
+    if not okSend then return end
+
+    lastShot = now
+    if type(weapon.Rounds) == "number" and Workspace:GetAttribute("VIPInfiniteAmmoEnabled") ~= true then
+        weapon.Rounds = math.max(weapon.Rounds - 1, 0)
+    end
+    pcall(function()
+        weapon.RechargeStartTime = Workspace:GetServerTimeNow()
+    end)
+end
+
+--// 武器 Hook：无后坐力 / 无散布 \\--
+local function installHooks()
+    if type(hookfunction) ~= "function" then return end
+    if getgenv and getgenv().AuraBSHooksInstalled then return end
+
+    local function wrap(fn)
+        if type(newcclosure) == "function" then
+            local ok, c = pcall(newcclosure, fn)
+            if ok then return c end
+        end
+        return fn
+    end
+
+    local function hookMethod(mod, name, wrapper)
+        if type(mod) ~= "table" or type(mod[name]) ~= "function" then return end
+        local orig
+        local ok, res = pcall(hookfunction, mod[name], wrap(function(...)
+            local cfg = getgenv and getgenv().AuraBSConfig
+            if not cfg or cfg.Enabled ~= true then
+                return orig(...)
+            end
+            local ok2, r = pcall(wrapper, orig, cfg, ...)
+            if ok2 then return r end
+            return orig(...)
+        end))
+        if ok and type(res) == "function" then
+            orig = res
+        end
+    end
+
+    hookMethod(M.Bullet, "getTrueSpread", function(orig, cfg, self, ...)
+        if cfg.NoSpread then
+            local ok, res = pcall(orig, self, ...)
+            if ok then
+                local t = typeof(res)
+                if t == "Vector3" then return Vector3.zero end
+                if t == "Vector2" then return Vector2.zero end
+                if t == "number" then return 0 end
+            end
+            return res
+        end
+        return orig(self, ...)
+    end)
+
+    local function recoilWrap(orig, cfg, self, data, ...)
+        if cfg.NoRecoil and type(data) == "table" and typeof(data.Value) == "Vector3" then
+            local copy = {}
+            for k, v in pairs(data) do copy[k] = v end
+            copy.Value = Vector3.new(0, 0, data.Value.Z)
+            return orig(self, copy, ...)
+        end
+        return orig(self, data, ...)
+    end
+
+    hookMethod(M.CameraController, "setWeaponRecoil", recoilWrap)
+    hookMethod(M.CameraController, "weaponKick", recoilWrap)
+
+    if getgenv then
+        getgenv().AuraBSHooksInstalled = true
+    end
+end
+
+pcall(installHooks)
+
+--// Aura 极简留白主面板 \\--
+local PANEL_W, PANEL_H = 320, 550
+local panelPos = centerPos(PANEL_W * uiFit(), PANEL_H * uiFit())
+
+local screen = Instance.new("ScreenGui")
+screen.Name = "AuraBS_UI"
+screen.ResetOnSpawn = false
+screen.IgnoreGuiInset = true
+screen.DisplayOrder = 2000
+screen.ZIndexBehavior = Enum.ZIndexBehavior.Sibling
+screen.Parent = pg
+
+local panel = Instance.new("Frame")
+panel.Name = "Panel"
+panel.Size = off(PANEL_W, PANEL_H)
+panel.Position = panelPos
+panel.BackgroundColor3 = C.paper
+panel.BorderSizePixel = 0
+panel.ClipsDescendants = true
+panel.Visible = false
+panel.Parent = screen
+addCorner(panel, 16)
+addStroke(panel, C.line, 1, 0)
+local panelScale = addUIScale(panel, uiFit())
+
+local hoverInfo = TweenInfo.new(0.14, Enum.EasingStyle.Quad, Enum.EasingDirection.Out)
+
+local dragArea = Instance.new("Frame")
+dragArea.Size = UDim2.new(1, -56, 0, 100)
+dragArea.BackgroundTransparency = 1
+dragArea.Active = true
+dragArea.Parent = panel
+
+-- Aura 光环图标
+local logoHalo = Instance.new("Frame")
+logoHalo.Size = off(40, 40)
+logoHalo.Position = off(18, 8)
+logoHalo.BackgroundTransparency = 1
+logoHalo.Parent = dragArea
+addCorner(logoHalo, 999)
+addStroke(logoHalo, C.line, 1, 0)
+
+local logoDot = Instance.new("Frame")
+logoDot.Size = off(5, 5)
+logoDot.AnchorPoint = Vector2.new(0.5, 0.5)
+logoDot.Position = UDim2.new(1, -6, 0, 6)
+logoDot.BackgroundColor3 = C.ink
+logoDot.BorderSizePixel = 0
+logoDot.Parent = logoHalo
+addCorner(logoDot, 999)
+
+local logoBox = Instance.new("Frame")
+logoBox.Size = off(30, 30)
+logoBox.Position = off(23, 13)
+logoBox.BackgroundColor3 = C.ink
+logoBox.BorderSizePixel = 0
+logoBox.Parent = dragArea
+addCorner(logoBox, 10)
+label(logoBox, "A", off(0, 0), UDim2.new(1, 0, 1, 0), 16, Color3.new(1, 1, 1), FONT_B, Enum.TextXAlignment.Center)
+
+label(dragArea, "A U R A", off(66, 18), off(80, 16), 11, C.text, FONT_B)
+label(dragArea, "by 辞制作", off(124, 19), off(90, 14), 9, C.muted, FONT_M)
+label(dragArea, "BloxStrike 中文版", off(24, 46), off(250, 28), 20, C.text, FONT_B)
+label(dragArea, "玩家透视 · 暴力自瞄 · 极简留白", off(24, 76), off(250, 15), 11, C.muted, FONT_M)
+
+local minBtn = Instance.new("TextButton")
+minBtn.AnchorPoint = Vector2.new(1, 0)
+minBtn.Position = UDim2.new(1, -16, 0, 14)
+minBtn.Size = off(28, 28)
+minBtn.BackgroundTransparency = 1
+minBtn.Text = "–"
+minBtn.TextSize = 16
+minBtn.Font = FONT_B
+minBtn.TextColor3 = C.muted
+minBtn.AutoButtonColor = false
+minBtn.Parent = panel
+addConn(minBtn.MouseEnter:Connect(function()
+    playTween(minBtn, hoverInfo, {TextColor3 = C.text})
+end))
+addConn(minBtn.MouseLeave:Connect(function()
+    playTween(minBtn, hoverInfo, {TextColor3 = C.muted})
+end))
+
+local content = Instance.new("Frame")
+content.Position = off(0, 104)
+content.Size = UDim2.new(1, 0, 1, -104)
+content.BackgroundTransparency = 1
+content.Parent = panel
+
+local contentPad = Instance.new("UIPadding")
+contentPad.PaddingLeft = UDim.new(0, 24)
+contentPad.PaddingRight = UDim.new(0, 24)
+contentPad.PaddingTop = UDim.new(0, 0)
+contentPad.PaddingBottom = UDim.new(0, 20)
+contentPad.Parent = content
+
+local contentLayout = Instance.new("UIListLayout")
+contentLayout.FillDirection = Enum.FillDirection.Vertical
+contentLayout.SortOrder = Enum.SortOrder.LayoutOrder
+contentLayout.Padding = UDim.new(0, 0)
+contentLayout.Parent = content
+
+local statusText, countLabel
+local updateStatus
+
+-- 分区：玩家透视
+local sec1 = makeSection(content, "玩家透视")
+sec1.LayoutOrder = 1
+
+local rowEsp = makeRow(content, "玩家透视", "方框 · 名字 · 距离 · 血条", 50)
+rowEsp.LayoutOrder = 2
+createSwitch(rowEsp, State.Esp, function(v)
+    State.Esp = v
+end)
+
+local rowOnly = makeRow(content, "仅显示敌人", "关闭后同时显示队友", 50)
+rowOnly.LayoutOrder = 3
+createSwitch(rowOnly, State.OnlyEnemies, function(v)
+    State.OnlyEnemies = v
+end)
+
+-- 分区：暴力自瞄
+local sec2 = makeSection(content, "暴力自瞄")
+sec2.LayoutOrder = 4
+
+local rowRage = makeRow(content, "暴力自瞄", "自动锁敌并开火", 50)
+rowRage.LayoutOrder = 5
+createSwitch(rowRage, State.Ragebot, function(v)
+    State.Ragebot = v
+end)
+
+local rowWalls = makeRow(content, "穿墙瞄准", "忽视墙体遮挡", 50)
+rowWalls.LayoutOrder = 6
+createSwitch(rowWalls, State.ThroughWalls, function(v)
+    State.ThroughWalls = v
+end)
+
+local rowRecoil = makeRow(content, "无后坐力", "关闭武器后坐力", 50)
+rowRecoil.LayoutOrder = 7
+createSwitch(rowRecoil, State.NoRecoil, function(v)
+    State.NoRecoil = v
+    hookCfg.NoRecoil = v
+end)
+
+local rowSpread = makeRow(content, "无散布", "关闭子弹散布", 50)
+rowSpread.LayoutOrder = 8
+createSwitch(rowSpread, State.NoSpread, function(v)
+    State.NoSpread = v
+    hookCfg.NoSpread = v
+end)
+
+local rowDist = makeRow(content, "瞄准距离", "自瞄索敌范围", 164)
+rowDist.LayoutOrder = 9
+createSegmented(rowDist, {
+    { key = "近", label = "近" },
+    { key = "中", label = "中" },
+    { key = "远", label = "远" },
+    { key = "无限", label = "无限" },
+}, State.DistMode, function(key)
+    State.DistMode = key
+end)
+
+local statusRow = Instance.new("Frame")
+statusRow.Size = UDim2.new(1, 0, 0, 28)
+statusRow.BackgroundTransparency = 1
+statusRow.LayoutOrder = 10
+statusRow.Parent = content
+
+local statusDot = Instance.new("Frame")
+statusDot.Size = off(5, 5)
+statusDot.Position = off(1, 9)
+statusDot.BackgroundColor3 = C.ink
+statusDot.BorderSizePixel = 0
+statusDot.Parent = statusRow
+addCorner(statusDot, 999)
+
+statusText = label(statusRow, "就绪", off(14, 2), off(170, 18), 10, C.muted, FONT_M)
+countLabel = label(statusRow, "0 人", UDim2.new(1, -90, 0, 2), off(90, 18), 10, C.text, FONT_B, Enum.TextXAlignment.Right)
+countLabel.Position = UDim2.new(1, -90, 0, 2)
+
+updateStatus = function(count)
+    local parts = {}
+    parts[#parts + 1] = State.Esp and ("透视 " .. tostring(count or 0) .. " 人") or "透视 关"
+    parts[#parts + 1] = State.Ragebot and ("自瞄 " .. State.DistMode) or "自瞄 关"
+    statusText.Text = table.concat(parts, "  ·  ")
+    countLabel.Text = State.Ragebot and "开火" or "待机"
+end
+
+--// Aura 悬浮图标（可拖动 / 点击展开） \\--
+local ICON_SIZE = 52
+local iconRoot = Instance.new("Frame")
+iconRoot.Name = "FloatingIcon"
+iconRoot.Size = off(ICON_SIZE, ICON_SIZE)
+iconRoot.BackgroundTransparency = 1
+iconRoot.Visible = false
+iconRoot.Parent = screen
+iconRoot.Position = centerPos(ICON_SIZE, ICON_SIZE)
+local iconScale = addUIScale(iconRoot, 0)
+
+local iconHalo = Instance.new("Frame")
+iconHalo.Size = UDim2.new(1, 0, 1, 0)
+iconHalo.BackgroundTransparency = 1
+iconHalo.Parent = iconRoot
+addCorner(iconHalo, 999)
+addStroke(iconHalo, C.line, 1, 0)
+
+local iconOrbitDot = Instance.new("Frame")
+iconOrbitDot.Size = off(6, 6)
+iconOrbitDot.AnchorPoint = Vector2.new(0.5, 0.5)
+iconOrbitDot.Position = UDim2.new(1, -7, 0, 9)
+iconOrbitDot.BackgroundColor3 = C.ink
+iconOrbitDot.BorderSizePixel = 0
+iconOrbitDot.Parent = iconHalo
+addCorner(iconOrbitDot, 999)
+
+local iconCircle = Instance.new("Frame")
+iconCircle.AnchorPoint = Vector2.new(0.5, 0.5)
+iconCircle.Position = UDim2.new(0.5, 0, 0.5, 0)
+iconCircle.Size = off(42, 42)
+iconCircle.BackgroundColor3 = C.paper
+iconCircle.BorderSizePixel = 0
+iconCircle.Parent = iconRoot
+addCorner(iconCircle, 999)
+local iconStroke = addStroke(iconCircle, C.line, 1, 0)
+label(iconCircle, "Aura", off(0, 0), UDim2.new(1, 0, 1, 0), 11, C.text, FONT_B, Enum.TextXAlignment.Center)
+
+local iconButton = Instance.new("TextButton")
+iconButton.Size = UDim2.new(1, 0, 1, 0)
+iconButton.BackgroundTransparency = 1
+iconButton.Text = ""
+iconButton.AutoButtonColor = false
+iconButton.Parent = iconRoot
+addConn(iconCircle.MouseEnter:Connect(function()
+    if iconStroke then playTween(iconStroke, hoverInfo, {Color = C.muted}) end
+end))
+addConn(iconCircle.MouseLeave:Connect(function()
+    if iconStroke then playTween(iconStroke, hoverInfo, {Color = C.line}) end
+end))
+
+--// 拖动 \\--
+local function attachDrag(target, getPos, setPos)
+    local dragging, dragStart, startPos
+    addConn(target.InputBegan:Connect(function(input)
+        if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+            dragging = true
+            dragStart = input.Position
+            startPos = getPos()
+            local c2
+            c2 = input.Changed:Connect(function()
+                if input.UserInputState == Enum.UserInputState.End then
+                    dragging = false
+                    if c2 then c2:Disconnect() end
+                end
+            end)
+        end
+    end))
+    addConn(UserInputService.InputChanged:Connect(function(input)
+        if dragging and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+            local delta = input.Position - dragStart
+            setPos(UDim2.new(0, startPos.X.Offset + delta.X, 0, startPos.Y.Offset + delta.Y))
+        end
+    end))
+end
+
+attachDrag(dragArea, function()
+    return panel.Position
+end, function(p)
+    local f = uiFit()
+    panel.Position = clampPos(p, PANEL_W * f, PANEL_H * f)
+end)
+
+local collapsed = false
+local animating = false
+
+local function collapsePanel()
+    if collapsed or animating then return end
+    animating = true
+    collapsed = true
+
+    local t = playTween(panel, TweenInfo.new(0.16, Enum.EasingStyle.Quad, Enum.EasingDirection.In), {
+        Size = off(PANEL_W, 0),
+    })
+    if t then
+        t.Completed:Wait()
+    else
+        waitT(0.16)
+    end
+
+    panel.Visible = false
+    iconRoot.Position = clampPos(panel.Position, ICON_SIZE, ICON_SIZE)
+    iconRoot.Visible = true
+    if iconScale then
+        iconScale.Scale = 0
+        playTween(iconScale, TweenInfo.new(0.22, Enum.EasingStyle.Back, Enum.EasingDirection.Out), {Scale = 1})
+    end
+    animating = false
+end
+
+local function expandPanel()
+    if not collapsed or animating then return end
+    animating = true
+
+    iconRoot.Visible = false
+    local f = uiFit()
+    panel.Position = clampPos(iconRoot.Position, PANEL_W * f, PANEL_H * f)
+    panel.Size = off(PANEL_W, 0)
+    if panelScale then panelScale.Scale = f end
+    panel.Visible = true
+
+    local t = playTween(panel, TweenInfo.new(0.2, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {
+        Size = off(PANEL_W, PANEL_H),
+    })
+    if t then
+        t.Completed:Wait()
+    else
+        waitT(0.2)
+    end
+
+    collapsed = false
+    animating = false
+end
+
+local iconDragging = false
+local iconMoved = false
+local iconDragStart = nil
+local iconStartPos = nil
+
+addConn(iconButton.InputBegan:Connect(function(input)
+    if input.UserInputType == Enum.UserInputType.MouseButton1 or input.UserInputType == Enum.UserInputType.Touch then
+        iconDragging = true
+        iconMoved = false
+        iconDragStart = input.Position
+        iconStartPos = iconRoot.Position
+        local endConn
+        endConn = input.Changed:Connect(function()
+            if input.UserInputState == Enum.UserInputState.End then
+                iconDragging = false
+                if endConn then endConn:Disconnect() end
+            end
+        end)
+    end
+end))
+
+addConn(UserInputService.InputChanged:Connect(function(input)
+    if iconDragging and iconDragStart and (input.UserInputType == Enum.UserInputType.MouseMovement or input.UserInputType == Enum.UserInputType.Touch) then
+        local delta = input.Position - iconDragStart
+        if not iconMoved and (math.abs(delta.X) > 4 or math.abs(delta.Y) > 4) then
+            iconMoved = true
+        end
+        if iconMoved and iconStartPos then
+            iconRoot.Position = clampPos(UDim2.new(0, iconStartPos.X.Offset + delta.X, 0, iconStartPos.Y.Offset + delta.Y), ICON_SIZE, ICON_SIZE)
+        end
+    end
+end))
+
+local function onIconClick()
+    if iconMoved then
+        iconMoved = false
+        return
+    end
+    expandPanel()
+end
+
+addConn(minBtn.MouseButton1Click:Connect(collapsePanel))
+addConn(iconButton.MouseButton1Click:Connect(onIconClick))
+
+--// 显示面板入场 \\--
+spawnT(function()
+    waitT(0.05)
+    if destroyed then return end
+    local fit = uiFit()
+    panel.Position = centerPos(PANEL_W * fit, PANEL_H * fit)
+    panel.Size = off(PANEL_W, PANEL_H)
+    if panelScale then
+        panelScale.Scale = fit * 0.96
+        playTween(panelScale, TweenInfo.new(0.26, Enum.EasingStyle.Quad, Enum.EasingDirection.Out), {Scale = fit})
+    end
+    panel.Visible = true
+end)
+
+--// 主循环 \\--
+local lastStatusAt = 0
+addConn(RunService.RenderStepped:Connect(function()
+    if destroyed then return end
+    local ok, result = pcall(updateESP)
+    local count = ok and result or 0
+    pcall(updateRagebot)
+
+    local now = os.clock()
+    if now - lastStatusAt > 0.25 then
+        lastStatusAt = now
+        pcall(updateStatus, count)
+    end
+end))
+
+local api = {}
+
+local function destroy()
+    if destroyed then return end
+    destroyed = true
+    for _, c in ipairs(conns) do
+        pcall(function() c:Disconnect() end)
+    end
+    conns = {}
+    if getgenv and getgenv().AuraBSConfig == hookCfg then
+        getgenv().AuraBSConfig = nil
+    end
+    if espGui then pcall(function() espGui:Destroy() end) end
+    if screen then pcall(function() screen:Destroy() end) end
+    if getgenv and getgenv()._AuraBS == api then
+        getgenv()._AuraBS = nil
+    end
+end
+
+api.Destroy = destroy
+api.Version = "Aura BloxStrike 中文版"
+api.Author = "辞制作"
+
+if getgenv then
+    getgenv()._AuraBS = api
+end
+
+notify("Aura BloxStrike · 已加载 by 辞制作")
+
+end)
+
+if not okAll then
+    showError(errAll)
+    warn("[Aura · BloxStrike] " .. tostring(errAll))
+end
