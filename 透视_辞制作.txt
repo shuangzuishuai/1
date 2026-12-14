@@ -918,6 +918,7 @@ end)
 --// ESP 逻辑 \\--
 local HIGHLIGHT_NAME = "CiESP_Highlight"
 local BILLBOARD_NAME = "CiESP_Billboard"
+local BOX_NAME = "CiESP_Box"
 local trackedChars = {}
 
 local function sweepLegacy()
@@ -938,12 +939,13 @@ local function removeESPFor(char)
     if entry then
         if entry.hl then pcall(function() entry.hl:Destroy() end) end
         if entry.bb then pcall(function() entry.bb:Destroy() end) end
+        if entry.box then pcall(function() entry.box:Destroy() end) end
         trackedChars[char] = nil
     end
     if char and char.Parent then
         pcall(function()
             for _, obj in ipairs(char:GetChildren()) do
-                if obj.Name == HIGHLIGHT_NAME or obj.Name == BILLBOARD_NAME then
+                if obj.Name == HIGHLIGHT_NAME or obj.Name == BILLBOARD_NAME or obj.Name == BOX_NAME then
                     obj:Destroy()
                 end
             end
@@ -1020,7 +1022,52 @@ local function createESP(player, char)
         text = nil
     end
 
-    return { hl = hl, bb = bb, label = text }
+    -- 人物方框：四边细线，大小随距离实时更新
+    local box
+    local boxEdges
+    local okBox = pcall(function()
+        local b = Instance.new("BillboardGui")
+        b.Name = BOX_NAME
+        b.Adornee = char
+        b.AlwaysOnTop = true
+        b.LightInfluence = 0
+        b.Size = off(46, 84)
+        pcall(function() b.MaxDistance = 10000 end)
+        b.Parent = char
+
+        local f = Instance.new("Frame")
+        f.Name = "Box"
+        f.BackgroundTransparency = 1
+        f.Size = UDim2.new(1, 0, 1, 0)
+        f.Parent = b
+
+        local function edge(pos, size, anchor)
+            local e = Instance.new("Frame")
+            e.BackgroundColor3 = teamColor
+            e.BorderSizePixel = 0
+            e.AnchorPoint = anchor or Vector2.new(0, 0)
+            e.Position = pos
+            e.Size = size
+            e.Parent = f
+            return e
+        end
+
+        boxEdges = {
+            edge(UDim2.new(0, 0, 0, 0), UDim2.new(1, 0, 0, 2)),
+            edge(UDim2.new(0, 1, 0, 1), UDim2.new(1, 0, 0, 2), Vector2.new(0, 1)),
+            edge(UDim2.new(0, 0, 0.5, 0), UDim2.new(0, 2, 1, 0), Vector2.new(0, 0.5)),
+            edge(UDim2.new(1, 0, 0.5, 0), UDim2.new(0, 2, 1, 0), Vector2.new(1, 0.5)),
+        }
+        box = b
+    end)
+
+    if not okBox then
+        pcall(function() if box then box:Destroy() end end)
+        box = nil
+        boxEdges = nil
+    end
+
+    return { hl = hl, bb = bb, label = text, box = box, edges = boxEdges }
 end
 
 local function paintESP(entry, teamColor, text)
@@ -1035,6 +1082,42 @@ local function paintESP(entry, teamColor, text)
         entry.label.TextColor3 = teamColor
         entry.label.Text = text
     end
+    if entry.edges then
+        for _, e in ipairs(entry.edges) do
+            pcall(function() e.BackgroundColor3 = teamColor end)
+        end
+    end
+end
+
+local function updateBoxSize(entry, char)
+    if not entry.box then return end
+    local cam = workspace.CurrentCamera
+    if not cam then return end
+    local vp = cam.ViewportSize
+    local depth = 10
+    local hWorld = 5.5
+
+    local ok = pcall(function()
+        local cf, sz = char:GetBoundingBox()
+        local rel = cam.CFrame:PointToObjectSpace(cf.Position)
+        depth = math.max(1, -rel.Z)
+        hWorld = math.max(2, sz.Y)
+    end)
+    if not ok then
+        pcall(function()
+            local root = char:FindFirstChild("HumanoidRootPart")
+            if root then
+                local rel = cam.CFrame:PointToObjectSpace(root.Position)
+                depth = math.max(1, -rel.Z)
+            end
+        end)
+    end
+
+    local fov = cam.FieldOfView or 70
+    local focal = (vp.Y / 2) / math.tan(math.rad(fov) / 2)
+    local hpx = clamp((hWorld * focal) / depth, 24, 520)
+    local wpx = hpx * 0.56
+    entry.box.Size = off(math.floor(wpx + 0.5), math.floor(hpx + 0.5))
 end
 
 local function tick()
@@ -1074,6 +1157,7 @@ local function tick()
                 local bbOk = entry and (entry.bb == nil or entry.bb.Parent == char)
                 if hlOk and bbOk then
                     paintESP(entry, plr.TeamColor.Color, string.format("%s  ·  %dm", tostring(plr[State.NameMode]), dist))
+                    updateBoxSize(entry, char)
                 else
                     if entry then removeESPFor(char) end
                     local created = createESP(plr, char)
